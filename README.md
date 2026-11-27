@@ -13,6 +13,7 @@ This card is independently registered as `rak-energy-card` and does not register
 - Separate single-sensor RAK Power Card
 - Editable watt thresholds and individual range colours for the Power Card
 - RAK Radar Card for LD2410-style mmWave presence sensors
+- RAK Air Quality Card with AQI dial and colour-coded readings
 - Visual configuration editors
 - HACS-compatible repository layout
 
@@ -193,6 +194,38 @@ detection_color: [245, 158, 11]
 | `moving_color`, `still_color`, `detection_color` | Target and detection arc colours | Red, blue, amber |
 
 The card also accepts the shared `style` option (`midnight`, `gold`, `amber`, `theme`) and the other look options in the visual editor. When added from the card picker, it fills in the other sensors from the same ESPHome device as the first presence sensor it finds.
+
+## RAK Air Quality Card
+
+Use `custom:rak-air-card` for an air quality monitor such as the APC1 (AQI 1–5). The dial shows the AQI and takes the colour of its level (Good, Fair, Moderate, Poor, Hazardous). Temperature, humidity and eCO2 sit beside the dial; TVOC and particulate readings appear as tiles below. Each reading has a coloured dot for its level, and WiFi signal and uptime are shown in the footer. Tap any reading to open its history.
+
+```yaml
+type: custom:rak-air-card
+name: Air Quality
+icon: mdi:air-filter
+aqi: sensor.apc1_air_monitor_apc1_aqi
+temperature: sensor.apc1_air_monitor_apc1_temperature
+humidity: sensor.apc1_air_monitor_apc1_humidity
+eco2: sensor.apc1_air_monitor_apc1_eco2
+tvoc: sensor.apc1_air_monitor_apc1_tvoc
+pm2_5: sensor.apc1_air_monitor_apc1_pm2_5
+pm10: sensor.apc1_air_monitor_apc1_pm10
+pm1_0: sensor.apc1_air_monitor_apc1_pm1_0
+rssi: sensor.apc1_air_monitor_apc1_rssi
+uptime: sensor.apc1_air_monitor_apc1_uptime
+```
+
+Every sensor is optional; the card shows only what is configured. Level colours (`good_color`, `fair_color`, `moderate_color`, `poor_color`, `hazardous_color`, `cool_color`) accept RGB arrays or hex colours, and `style` selects the look.
+
+| Reading | Good | Fair | Moderate | Poor |
+|---|---|---|---|---|
+| AQI | 1 | 2 | 3 | 4 (5 = Hazardous) |
+| eCO2 (ppm) | < 600 | < 1000 | < 1500 | ≥ 1500 |
+| TVOC (ppb) | < 220 | < 660 | < 2200 | ≥ 2200 |
+| PM2.5 and PM1.0 (µg/m³) | < 12 | < 35 | < 55 | ≥ 55 |
+| PM10 (µg/m³) | < 54 | < 154 | < 254 | ≥ 254 |
+
+Temperature is cool below 20 °C, good below 26 °C, moderate below 30 °C and poor above. Humidity is moderate below 30 %, good below 60 % and cool (humid) above. When added from the card picker, the card fills in the other sensors from the same device as the first `_aqi` sensor it finds.
 
 ## Attribution and license
 

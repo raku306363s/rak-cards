@@ -2,7 +2,7 @@
  * RAK Energy Card - independent three-phase Home Assistant Lovelace card.
  * Derived from Engineer Ismail Cards; original MIT license and attribution retained.
  */
-const RAK_ENERGY_VERSION = "1.5.0";
+const RAK_ENERGY_VERSION = "1.6.0";
 
 if (!customElements.get("rak-energy-card")) {
   (() => {
@@ -1871,6 +1871,224 @@ ha-icon{display:flex;--mdc-icon-size:22px}
       }
     }
 
+    // Air quality card for the APC1 air monitor (AQI 1-5 plus gas, particle and climate sensors)
+    const AQI_BANDS = [
+      { max: 1, key: "good", label: "Good", desc: "Air is clean" },
+      { max: 2, key: "fair", label: "Fair", desc: "Acceptable quality" },
+      { max: 3, key: "moderate", label: "Moderate", desc: "Sensitive groups affected" },
+      { max: 4, key: "poor", label: "Poor", desc: "Unhealthy for all" },
+      { max: Infinity, key: "hazardous", label: "Hazardous", desc: "Avoid outdoor activity" },
+    ];
+    // Level 0-3 = good, fair, moderate, poor colours; "c" = cool colour (cold or humid)
+    const steps = (a, b, c) => (v) => (v < a ? 0 : v < b ? 1 : v < c ? 2 : 3);
+    const UGM3 = "µg/m³";
+    const AIR_METRICS = {
+      temperature: { label: "Temperature", unit: DEG + "C", dp: 1, lv: (v) => (v < 20 ? "c" : v < 26 ? 0 : v < 30 ? 2 : 3) },
+      humidity: { label: "Humidity", unit: "%", dp: 0, lv: (v) => (v < 30 ? 2 : v < 60 ? 0 : "c") },
+      eco2: { label: "eCO2", unit: "ppm", dp: 0, lv: steps(600, 1000, 1500) },
+      tvoc: { label: "TVOC", unit: "ppb", dp: 0, lv: steps(220, 660, 2200) },
+      pm2_5: { label: "PM2.5", unit: UGM3, dp: 0, lv: steps(12, 35, 55) },
+      pm10: { label: "PM10", unit: UGM3, dp: 0, lv: steps(54, 154, 254) },
+      pm1_0: { label: "PM1.0", unit: UGM3, dp: 0, lv: steps(12, 35, 55) },
+    };
+    const AIR_SIDE = ["temperature", "humidity", "eco2"];
+    const UPTIME_MULT = { s: 1, sec: 1, min: 60, h: 3600, d: 86400 };
+    const fmtUptime = (v, u) => {
+      if (v == null) return "--";
+      const t = Math.max(0, Math.floor(v * (UPTIME_MULT[String(u || "s").toLowerCase()] || 1)));
+      const d = Math.floor(t / 86400),
+        hr = Math.floor((t % 86400) / 3600),
+        m = Math.floor((t % 3600) / 60);
+      if (d) return d + "d " + hr + "h";
+      if (hr) return hr + "h " + m + "m";
+      return m + "m " + (t % 60) + "s";
+    };
+    class RAKAirCard extends EIBase {
+      static get defaults() {
+        return {
+          name: "Air Quality",
+          icon: "mdi:air-filter",
+          good_color: [22, 163, 74],
+          fair_color: [234, 179, 8],
+          moderate_color: [249, 115, 22],
+          poor_color: [220, 38, 38],
+          hazardous_color: [147, 51, 234],
+          cool_color: [37, 99, 235],
+        };
+      }
+      static get css() {
+        return `
+.ar .dot,.aqt .dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none;background:var(--lv);
+  box-shadow:0 0 8px color-mix(in srgb,var(--lv) 55%,transparent)}
+.ar .dot{margin-right:8px;vertical-align:middle}
+.aq{display:grid;grid-template-columns:repeat(var(--qc,4),minmax(0,1fr));gap:8px;margin-top:12px}
+.aqt{padding:11px 12px;border-radius:14px;background:var(--tile);border:1px solid var(--tileb);display:flex;flex-direction:column;
+  gap:5px;min-width:0;transition:transform .12s}
+.aqt:active{transform:scale(.97)}
+.aqt .k{font-size:11.5px;color:var(--mut);display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden}
+.caps .aqt .k{text-transform:uppercase;letter-spacing:.1em;font-size:10px}
+.aqt .val{font-size:19px;font-weight:var(--fw);letter-spacing:-.02em;white-space:nowrap}
+.aqt .val small{font-size:.55em;font-weight:500;color:var(--mut);margin-left:3px;letter-spacing:0}
+.aqt.na{opacity:.55}
+.aqf{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:12px;color:var(--mut)}
+.aqf button{display:inline-flex;align-items:center;gap:5px}
+.aqf ha-icon{--mdc-icon-size:16px}
+@container (max-width:360px){.aq{grid-template-columns:repeat(2,minmax(0,1fr))}}
+`;
+      }
+      getCardSize() {
+        return 6;
+      }
+      _ids() {
+        const c = this._cfg;
+        return ["aqi"].concat(Object.keys(AIR_METRICS), ["rssi", "uptime"]).map((k) => c[k]).filter(Boolean);
+      }
+      _aqi() {
+        return this._cfg.aqi ? num(st(this._hass, this._cfg.aqi)) : null;
+      }
+      _band(v) {
+        if (v == null) return null;
+        const r = Math.round(v);
+        return AQI_BANDS.find((b) => r <= b.max);
+      }
+      _vars(kindOver) {
+        const c = this._cfg;
+        const b = this._band(this._aqi());
+        let base;
+        if (b && c[b.key + "_color"] != null) {
+          const original = this._cfg;
+          this._cfg = Object.assign({}, original, { on_color: c[b.key + "_color"] });
+          try {
+            base = super._vars(kindOver);
+          } finally {
+            this._cfg = original;
+          }
+        } else base = super._vars(kindOver);
+        return (
+          base +
+          ";--l0:" + col(c.good_color, "rgb(22,163,74)") +
+          ";--l1:" + col(c.fair_color, "rgb(234,179,8)") +
+          ";--l2:" + col(c.moderate_color, "rgb(249,115,22)") +
+          ";--l3:" + col(c.poor_color, "rgb(220,38,38)") +
+          ";--lc:" + col(c.cool_color, "rgb(37,99,235)")
+        );
+      }
+      _metric(key) {
+        const id = this._cfg[key];
+        if (!id) return null;
+        const m = AIR_METRICS[key],
+          s = st(this._hass, id),
+          v = num(s);
+        return {
+          key,
+          id,
+          label: m.label,
+          unit: unit(s) || m.unit,
+          v,
+          txt: v == null ? "--" : (+v).toFixed(m.dp),
+          lv: v == null ? null : m.lv(v),
+        };
+      }
+      _html() {
+        const c = this._cfg,
+          h = this._hass;
+        const metrics = Object.keys(AIR_METRICS)
+          .map((k) => this._metric(k))
+          .filter(Boolean);
+        if (!c.aqi && !metrics.length)
+          return this._wrap(
+            this._head(c.icon, c.name, "Not set up", "", false) +
+              '<div class="empty">Open the card settings and select your air quality sensors.</div>',
+          );
+        const aqi = this._aqi(),
+          b = this._band(aqi),
+          known = aqi != null;
+        const sub = !c.aqi ? "" : known ? b.label + " · " + b.desc : "Waiting for AQI reading";
+        const badge = c.aqi
+          ? '<span class="badge' + (known ? " on" : "") + '">' + (known ? "AQI " + Math.round(aqi) + " / 5" : "Offline") + "</span>"
+          : "";
+        const lvVar = (lv) => (lv == null ? "var(--track)" : lv === "c" ? "var(--lc)" : "var(--l" + lv + ")");
+        const dial = c.aqi
+          ? '<button data-a="more" data-v="' + esc(c.aqi) + '" style="border-radius:50%">' +
+            this._dial(
+              known ? aqi / 5 : 0,
+              known,
+              '<div class="v">' + (known ? Math.round(aqi) : "--") + '</div><div class="lb">' + (known ? b.label : "AQI") + "</div>",
+            ) +
+            "</button>"
+          : "";
+        const sideM = metrics.filter((m) => AIR_SIDE.includes(m.key));
+        const tileM = metrics.filter((m) => !AIR_SIDE.includes(m.key));
+        const side = sideM.length
+          ? '<div class="side" style="--rc:' + sideM.length + '">' +
+            sideM
+              .map(
+                (m) =>
+                  '<button class="row ar" data-a="more" data-v="' + esc(m.id) + '"><span><i class="dot" style="--lv:' +
+                  lvVar(m.lv) + '"></i>' + m.label + "</span><b>" + m.txt + (m.v == null ? "" : " " + esc(m.unit)) +
+                  "</b></button>",
+              )
+              .join("") +
+            "</div>"
+          : "";
+        const tiles = tileM.length
+          ? '<div class="aq" style="--qc:' + Math.min(4, tileM.length) + '">' +
+            tileM
+              .map(
+                (m) =>
+                  '<button class="aqt' + (m.v == null ? " na" : "") + '" data-a="more" data-v="' + esc(m.id) +
+                  '"><span class="k"><i class="dot" style="--lv:' + lvVar(m.lv) + '"></i>' + m.label +
+                  '</span><span class="val">' + m.txt + "<small>" + esc(m.unit) + "</small></span></button>",
+              )
+              .join("") +
+            "</div>"
+          : "";
+        const foot = [];
+        if (c.rssi) {
+          const v = num(st(h, c.rssi));
+          const ic = v == null ? "mdi:wifi-off" : v > -60 ? "mdi:wifi-strength-4" : v > -75 ? "mdi:wifi-strength-2" : "mdi:wifi-strength-1";
+          foot.push(
+            '<button data-a="more" data-v="' + esc(c.rssi) + '"><ha-icon icon="' + ic + '"></ha-icon>' +
+              (v == null ? "--" : Math.round(v) + " dBm") + "</button>",
+          );
+        }
+        if (c.uptime) {
+          const s = st(h, c.uptime);
+          foot.push(
+            '<button data-a="more" data-v="' + esc(c.uptime) + '"><ha-icon icon="mdi:timer-outline"></ha-icon>Up ' +
+              fmtUptime(num(s), unit(s)) + "</button>",
+          );
+        }
+        return this._wrap(
+          this._head(c.icon, c.name, sub, badge, known, ' data-a="more" data-v="' + esc(c.aqi || "") + '"') +
+            (dial || side ? '<div class="dx" style="justify-content:center">' + dial + side + "</div>" : "") +
+            tiles +
+            (foot.length ? '<div class="aqf">' + foot.join("") + "</div>" : ""),
+        );
+      }
+      _act(a, v) {
+        if (a === "more") this._more(v);
+      }
+      static getConfigElement() {
+        return mkEditor("air");
+      }
+      static getStubConfig(h) {
+        const o = { name: "Air Quality", icon: "mdi:air-filter" };
+        const aqi = pick(h, (id) => /^sensor\..*_aqi$/.test(id), 1)[0];
+        if (!aqi) return o;
+        o.aqi = aqi;
+        // Prefer sensors from the same device (same object-id prefix)
+        const pre = aqi.replace(/^sensor\./, "").replace(/_aqi$/, "");
+        Object.keys(AIR_METRICS)
+          .concat(["rssi", "uptime"])
+          .forEach((key) => {
+            const id = "sensor." + pre + "_" + key;
+            if (h && h.states[id]) o[key] = id;
+          });
+        return o;
+      }
+    }
+
     // Page looks: background, top bar, sidebar, titles and dialogs
     const PAGE_THEMES = {
       midnight: {
@@ -2812,6 +3030,51 @@ ha-icon{display:flex;--mdc-icon-size:22px}
           },
         ],
       },
+      air: {
+        lists: [],
+        noLook: true,
+        schema: [
+          nameIcon("name"),
+          { name: "style", selector: { select: { mode: "dropdown", options: LOOK_OPTS } } },
+          ent("aqi", { domain: "sensor" }),
+          {
+            type: "grid",
+            name: "",
+            schema: [
+              ent("temperature", { domain: "sensor" }),
+              ent("humidity", { domain: "sensor" }),
+              ent("eco2", { domain: "sensor" }),
+              ent("tvoc", { domain: "sensor" }),
+              ent("pm2_5", { domain: "sensor" }),
+              ent("pm10", { domain: "sensor" }),
+              ent("pm1_0", { domain: "sensor" }),
+            ],
+          },
+          {
+            name: "status",
+            type: "expandable",
+            flatten: true,
+            title: "Device status (optional)",
+            icon: "mdi:wifi",
+            schema: [{ type: "grid", name: "", schema: [ent("rssi", { domain: "sensor" }), ent("uptime", { domain: "sensor" })] }],
+          },
+          {
+            name: "levels",
+            type: "expandable",
+            flatten: true,
+            title: "Level colours",
+            icon: "mdi:palette",
+            schema: [
+              { name: "good_color", selector: { color_rgb: {} } },
+              { name: "fair_color", selector: { color_rgb: {} } },
+              { name: "moderate_color", selector: { color_rgb: {} } },
+              { name: "poor_color", selector: { color_rgb: {} } },
+              { name: "hazardous_color", selector: { color_rgb: {} } },
+              { name: "cool_color", selector: { color_rgb: {} } },
+            ],
+          },
+        ],
+      },
       radar: {
         lists: [],
         on: "Occupied colour",
@@ -2909,6 +3172,24 @@ ha-icon{display:flex;--mdc-icon-size:22px}
         power: "Power sensor (optional)",
       },
       remote: { entity: "TV (media player)" },
+      air: {
+        aqi: "AQI sensor",
+        temperature: "Temperature",
+        humidity: "Humidity",
+        eco2: "eCO2",
+        tvoc: "TVOC",
+        pm2_5: "PM2.5",
+        pm10: "PM10",
+        pm1_0: "PM1.0",
+        rssi: "WiFi signal",
+        uptime: "Uptime",
+        good_color: "Good (AQI 1)",
+        fair_color: "Fair (AQI 2)",
+        moderate_color: "Moderate (AQI 3)",
+        poor_color: "Poor (AQI 4)",
+        hazardous_color: "Hazardous (AQI 5)",
+        cool_color: "Cold / humid colour",
+      },
       radar: {
         presence: "Presence sensor",
         moving_target: "Moving target (optional)",
@@ -3018,6 +3299,15 @@ ha-icon{display:flex;--mdc-icon-size:22px}
             medium_color: [22, 163, 74],
             high_color: [220, 38, 38],
           });
+        if (this.kind === "air")
+          Object.assign(defaults, {
+            good_color: [22, 163, 74],
+            fair_color: [234, 179, 8],
+            moderate_color: [249, 115, 22],
+            poor_color: [220, 38, 38],
+            hazardous_color: [147, 51, 234],
+            cool_color: [37, 99, 235],
+          });
         if (this.kind === "radar")
           Object.assign(defaults, {
             max_distance: 600,
@@ -3065,6 +3355,7 @@ ha-icon{display:flex;--mdc-icon-size:22px}
     customElements.define("rak-power-card", RAKPowerCard);
     customElements.define("rak-lights-card", RAKLightsCard);
     customElements.define("rak-radar-card", RAKRadarCard);
+    customElements.define("rak-air-card", RAKAirCard);
     customElements.define("rak-energy-card-editor", EICardsEditor);
 
     window.customCards = window.customCards || [];
@@ -3090,6 +3381,12 @@ ha-icon{display:flex;--mdc-icon-size:22px}
       type: "rak-radar-card",
       name: "RAK Radar Card",
       description: "LD2410-style mmWave presence: occupancy, moving/still target distance and energy on a radar view.",
+      preview: true,
+    });
+    window.customCards.push({
+      type: "rak-air-card",
+      name: "RAK Air Quality Card",
+      description: "AQI dial with temperature, humidity, eCO2, TVOC and particulate readings colour-coded by level.",
       preview: true,
     });
 
