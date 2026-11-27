@@ -12,6 +12,7 @@ This card is independently registered as `rak-energy-card` and does not register
 - Optional total energy sensor
 - Separate single-sensor RAK Power Card
 - Editable watt thresholds and individual range colours for the Power Card
+- RAK Radar Card for LD2410-style mmWave presence sensors
 - Visual configuration editors
 - HACS-compatible repository layout
 
@@ -152,6 +153,46 @@ entities:
   - entity: switch.car_porch_light
     name: Car Porch Light
 ```
+
+## RAK Radar Card
+
+Use `custom:rak-radar-card` for LD2410-style mmWave presence sensors (ESPHome `ld2410`). The header shows Occupied / Clear / Offline, a half-circle range view draws the moving target (red) and still target (blue) as arcs at their distance, with brightness following the target energy, and the dashed arc marks the detection distance. The rows show each target's distance and energy, with an energy bar behind the row.
+
+The LD2410 reports distance only, not direction, so the arcs show how far away a target is, not where it is.
+
+```yaml
+type: custom:rak-radar-card
+name: Bedroom
+icon: mdi:radar
+presence: binary_sensor.esphome_web_574e4d_presence
+moving_target: binary_sensor.esphome_web_574e4d_moving_target
+still_target: binary_sensor.esphome_web_574e4d_still_target
+moving_distance: sensor.esphome_web_574e4d_moving_distance
+still_distance: sensor.esphome_web_574e4d_still_distance
+move_energy: sensor.esphome_web_574e4d_move_energy
+still_energy: sensor.esphome_web_574e4d_still_energy
+detection_distance: sensor.esphome_web_574e4d_detection_distance
+max_distance: 600
+
+on_color: [22, 163, 74]
+moving_color: [220, 38, 38]
+still_color: [37, 99, 235]
+detection_color: [245, 158, 11]
+```
+
+| Option | Description | Default |
+|---|---|---|
+| `presence` | Presence binary sensor (required) | — |
+| `moving_target`, `still_target` | Target binary sensors. If omitted, a non-zero distance counts as a detected target | — |
+| `moving_distance`, `still_distance` | Target distance sensors (cm, m or mm; converted automatically) | — |
+| `move_energy`, `still_energy` | Target energy sensors (%) | — |
+| `detection_distance` | Detection distance sensor (optional) | — |
+| `max_distance` | Range shown by the outer ring, in cm. Match your max gate (gates × 75 cm) | `600` |
+| `show_sweep` | Animate the sweep line while occupied | `true` |
+| `on_color` | Occupied colour (header icon, badge, sweep) | Green |
+| `moving_color`, `still_color`, `detection_color` | Target and detection arc colours | Red, blue, amber |
+
+The card also accepts the shared `style` option (`midnight`, `gold`, `amber`, `theme`) and the other look options in the visual editor. When added from the card picker, it fills in the other sensors from the same ESPHome device as the first presence sensor it finds.
 
 ## Attribution and license
 

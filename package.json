@@ -1,7 +1,7 @@
 {
   "name": "rak-cards",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": false,
-  "description": "RAK Energy, Power and Lights cards with brightness, CCT and RGB light controls for Home Assistant",
+  "description": "RAK Energy, Power, Lights and Radar presence cards for Home Assistant",
   "license": "MIT"
 }

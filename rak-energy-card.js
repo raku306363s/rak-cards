@@ -2,7 +2,7 @@
  * RAK Energy Card - independent three-phase Home Assistant Lovelace card.
  * Derived from Engineer Ismail Cards; original MIT license and attribution retained.
  */
-const RAK_ENERGY_VERSION = "1.4.0";
+const RAK_ENERGY_VERSION = "1.5.0";
 
 if (!customElements.get("rak-energy-card")) {
   (() => {
@@ -1675,6 +1675,202 @@ ha-icon{display:flex;--mdc-icon-size:22px}
       }
     }
 
+    // Radar presence card for LD2410-style mmWave sensors (distance only, no angle)
+    const cmOf = (s) => {
+      const n = num(s);
+      if (n == null) return null;
+      const u = unit(s).toLowerCase();
+      return u === "m" ? n * 100 : u === "mm" ? n / 10 : n;
+    };
+    const fmtCm = (cm) =>
+      cm == null ? "--" : cm >= 100 ? (cm / 100).toFixed(2) + " m" : Math.round(cm) + " cm";
+    const RADAR_KEYS = [
+      ["presence", "binary_sensor"],
+      ["moving_target", "binary_sensor"],
+      ["still_target", "binary_sensor"],
+      ["moving_distance", "sensor"],
+      ["still_distance", "sensor"],
+      ["detection_distance", "sensor"],
+      ["move_energy", "sensor"],
+      ["still_energy", "sensor"],
+    ];
+    const RADAR_SWEEP_S = 3;
+    class RAKRadarCard extends EIBase {
+      static get defaults() {
+        return {
+          name: "Presence",
+          icon: "mdi:radar",
+          max_distance: 600,
+          show_sweep: true,
+          on_color: [22, 163, 74],
+          moving_color: [220, 38, 38],
+          still_color: [37, 99, 235],
+          detection_color: [245, 158, 11],
+        };
+      }
+      static get css() {
+        return `
+.rz{flex:none;width:var(--rz,184px);display:block;border-radius:18px}
+.radar{width:100%;height:auto;display:block;overflow:visible}
+.radar.on{filter:drop-shadow(0 0 12px color-mix(in srgb,var(--a2) 28%,transparent))}
+.rg,.rb{fill:none;stroke:var(--track);stroke-width:1.2}
+.rl{font-size:9px;fill:var(--mut);text-anchor:middle;font-family:var(--font)}
+.rd{fill:none;stroke:var(--det);stroke-width:1.6;stroke-dasharray:3 3}
+.ra{fill:none;stroke-width:7;stroke-linecap:round}
+.ra.mv{stroke:var(--mv)}
+.ra.st{stroke:var(--st)}
+.sw{stroke:var(--a1);stroke-width:1.6;opacity:.55;transform-box:view-box;transform-origin:100px 100px;
+  animation:rakSweep ${RADAR_SWEEP_S}s ease-in-out infinite alternate}
+@keyframes rakSweep{from{transform:rotate(-86deg)}to{transform:rotate(86deg)}}
+.ro{fill:var(--mut)}
+.radar.on .ro{fill:var(--a1)}
+.rr{background:linear-gradient(90deg,color-mix(in srgb,var(--tc) 18%,var(--tile)) var(--e),var(--tile) var(--e))}
+.rr.mv{--tc:var(--mv)}.rr.st{--tc:var(--st)}.rr.dt{--tc:var(--det)}
+.rr .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--tc);margin-right:8px;vertical-align:middle}
+.rr.off{opacity:.55}
+.rr.off .dot{background:var(--track)}
+@media (prefers-reduced-motion:reduce){.sw{animation:none;display:none}}
+@container (max-width:360px){.rz{width:100%;max-width:280px;margin:0 auto}}
+@container (min-width:600px){.rz{--rz:220px}}
+`;
+      }
+      getCardSize() {
+        return 5;
+      }
+      _ids() {
+        const c = this._cfg;
+        return RADAR_KEYS.map((k) => c[k[0]]).filter(Boolean);
+      }
+      _vars(kindOver) {
+        const c = this._cfg;
+        return (
+          super._vars(kindOver) +
+          ";--mv:" + col(c.moving_color, "rgb(220,38,38)") +
+          ";--st:" + col(c.still_color, "rgb(37,99,235)") +
+          ";--det:" + col(c.detection_color, "rgb(245,158,11)")
+        );
+      }
+      // A target counts as active when its binary sensor is on. Without a
+      // binary sensor configured, a non-zero distance counts as active.
+      _target(flagId, distId, energyId, avail) {
+        const h = this._hass;
+        const cm = distId ? cmOf(st(h, distId)) : null;
+        const en = energyId ? num(st(h, energyId)) : null;
+        let on;
+        if (!avail) on = false;
+        else if (flagId) {
+          const f = st(h, flagId);
+          on = !!f && f.state === "on";
+        } else on = cm != null && cm > 0;
+        return { on, cm, en };
+      }
+      _html() {
+        const c = this._cfg,
+          h = this._hass;
+        if (!c.presence)
+          return this._wrap(
+            this._head(c.icon, c.name, "Not set up", "", false) +
+              '<div class="empty">Open the card settings and select the presence sensor.</div>',
+          );
+        const ps = st(h, c.presence),
+          u = unav(ps),
+          occ = !u && ps.state === "on";
+        const mv = this._target(c.moving_target, c.moving_distance, c.move_energy, !u);
+        const sl = this._target(c.still_target, c.still_distance, c.still_energy, !u);
+        const det = c.detection_distance ? cmOf(st(h, c.detection_distance)) : null;
+        const max = Math.max(1, Number(c.max_distance) || 600);
+
+        const sub = u
+          ? "Sensor offline"
+          : !occ
+            ? "No one detected"
+            : mv.on
+              ? "Moving" + (mv.cm != null ? " · " + fmtCm(mv.cm) : "")
+              : sl.on
+                ? "Still" + (sl.cm != null ? " · " + fmtCm(sl.cm) : "")
+                : "Presence detected";
+        const badge =
+          '<span class="badge' + (occ ? " on" : "") + '">' + (u ? "Offline" : occ ? "Occupied" : "Clear") + "</span>";
+
+        // Half-circle range view: rings at 1/3, 2/3 and full range
+        const CX = 100,
+          CY = 100,
+          R = 88;
+        const arc = (r) =>
+          "M " + (CX - r).toFixed(1) + " " + CY + " A " + r.toFixed(1) + " " + r.toFixed(1) + " 0 0 1 " +
+          (CX + r).toFixed(1) + " " + CY;
+        const rad = (cm) => Math.max(4, clamp01(cm / max) * R);
+        const op = (en) => (en == null ? 1 : 0.35 + 0.65 * clamp01(en / 100)).toFixed(2);
+        let svg = '<svg class="radar' + (occ ? " on" : "") + '" viewBox="0 0 200 112" role="img" aria-label="Radar range">';
+        [1, 2, 3].forEach((k) => {
+          const r = (R * k) / 3;
+          svg +=
+            '<path class="rg" d="' + arc(r) + '"/><text class="rl" x="' + (CX + r).toFixed(1) + '" y="' + (CY + 10) +
+            '">' + ((max * k) / 3 / 100).toFixed(1) + "m</text>";
+        });
+        svg += '<line class="rb" x1="' + (CX - R) + '" y1="' + CY + '" x2="' + (CX + R) + '" y2="' + CY + '"/>';
+        if (occ && det != null && det > 0) svg += '<path class="rd" d="' + arc(rad(det)) + '"/>';
+        if (sl.on && sl.cm != null && sl.cm > 0)
+          svg += '<path class="ra st" style="opacity:' + op(sl.en) + '" d="' + arc(rad(sl.cm)) + '"/>';
+        if (mv.on && mv.cm != null && mv.cm > 0)
+          svg += '<path class="ra mv" style="opacity:' + op(mv.en) + '" d="' + arc(rad(mv.cm)) + '"/>';
+        if (occ && c.show_sweep !== false) {
+          // Negative delay keeps the sweep phase continuous across re-renders
+          const delay = ((Date.now() % (RADAR_SWEEP_S * 2000)) / 1000).toFixed(2);
+          svg +=
+            '<line class="sw" style="animation-delay:-' + delay + 's" x1="' + CX + '" y1="' + CY + '" x2="' + CX +
+            '" y2="' + (CY - R + 2) + '"/>';
+        }
+        svg += '<circle class="ro" cx="' + CX + '" cy="' + CY + '" r="3.5"/></svg>';
+        const radar = '<button class="rz" data-a="more" data-v="' + esc(c.presence) + '">' + svg + "</button>";
+
+        const row = (label, t, entity, key) => {
+          const val = u ? "--" : t.on ? fmtCm(t.cm) + (t.en != null ? " · " + Math.round(t.en) + "%" : "") : "None";
+          const e = t.on && t.en != null ? Math.round(clamp01(t.en / 100) * 100) : 0;
+          return (
+            '<button class="row rr ' + key + (t.on ? "" : " off") + '" data-a="more" data-v="' + esc(entity || "") +
+            '" style="--e:' + e + '%"><span><i class="dot"></i>' + label + "</span><b>" + val + "</b></button>"
+          );
+        };
+        const rows = [];
+        if (c.moving_target || c.moving_distance)
+          rows.push(row("Moving", mv, c.moving_distance || c.moving_target, "mv"));
+        if (c.still_target || c.still_distance)
+          rows.push(row("Still", sl, c.still_distance || c.still_target, "st"));
+        if (c.detection_distance)
+          rows.push(row("Detection", { on: occ, cm: det, en: null }, c.detection_distance, "dt"));
+        const side = rows.length
+          ? '<div class="side" style="--rc:' + rows.length + '">' + rows.join("") + "</div>"
+          : "";
+        return this._wrap(
+          this._head(c.icon, c.name, sub, badge, occ, ' data-a="more" data-v="' + esc(c.presence) + '"') +
+            '<div class="dx" style="justify-content:center">' +
+            radar +
+            side +
+            "</div>",
+        );
+      }
+      _act(a, v) {
+        if (a === "more") this._more(v);
+      }
+      static getConfigElement() {
+        return mkEditor("radar");
+      }
+      static getStubConfig(h) {
+        const o = { name: "Presence", icon: "mdi:radar" };
+        const pres = pick(h, (id) => /^binary_sensor\..*presence$/.test(id), 1)[0];
+        if (!pres) return o;
+        o.presence = pres;
+        // Prefer entities from the same device (same object-id prefix)
+        const pre = pres.replace(/^binary_sensor\./, "").replace(/_?presence$/, "");
+        RADAR_KEYS.slice(1).forEach(([key, d]) => {
+          const id = d + "." + (pre ? pre + "_" : "") + key;
+          if (h && h.states[id]) o[key] = id;
+        });
+        return o;
+      }
+    }
+
     // Page looks: background, top bar, sidebar, titles and dialogs
     const PAGE_THEMES = {
       midnight: {
@@ -2616,6 +2812,50 @@ ha-icon{display:flex;--mdc-icon-size:22px}
           },
         ],
       },
+      radar: {
+        lists: [],
+        on: "Occupied colour",
+        schema: [
+          nameIcon("name"),
+          ent("presence", { domain: "binary_sensor" }),
+          {
+            type: "grid",
+            name: "",
+            schema: [
+              ent("moving_target", { domain: "binary_sensor" }),
+              ent("still_target", { domain: "binary_sensor" }),
+              ent("moving_distance", { domain: "sensor" }),
+              ent("still_distance", { domain: "sensor" }),
+              ent("move_energy", { domain: "sensor" }),
+              ent("still_energy", { domain: "sensor" }),
+            ],
+          },
+          {
+            type: "grid",
+            name: "",
+            schema: [
+              ent("detection_distance", { domain: "sensor" }),
+              {
+                name: "max_distance",
+                selector: { number: { min: 75, max: 1000, step: 75, mode: "box", unit_of_measurement: "cm" } },
+              },
+            ],
+          },
+          { name: "show_sweep", selector: { boolean: {} } },
+          {
+            name: "targets",
+            type: "expandable",
+            flatten: true,
+            title: "Target colours",
+            icon: "mdi:palette",
+            schema: [
+              { name: "moving_color", selector: { color_rgb: {} } },
+              { name: "still_color", selector: { color_rgb: {} } },
+              { name: "detection_color", selector: { color_rgb: {} } },
+            ],
+          },
+        ],
+      },
       page: {
         lists: [],
         noLook: true,
@@ -2669,6 +2909,21 @@ ha-icon{display:flex;--mdc-icon-size:22px}
         power: "Power sensor (optional)",
       },
       remote: { entity: "TV (media player)" },
+      radar: {
+        presence: "Presence sensor",
+        moving_target: "Moving target (optional)",
+        still_target: "Still target (optional)",
+        moving_distance: "Moving distance",
+        still_distance: "Still distance",
+        move_energy: "Move energy",
+        still_energy: "Still energy",
+        detection_distance: "Detection distance (optional)",
+        max_distance: "Max range",
+        show_sweep: "Animate sweep while occupied",
+        moving_color: "Moving target colour",
+        still_color: "Still target colour",
+        detection_color: "Detection range colour",
+      },
     };
     const LABELS = {
       banner: "Show welcome banner",
@@ -2763,6 +3018,15 @@ ha-icon{display:flex;--mdc-icon-size:22px}
             medium_color: [22, 163, 74],
             high_color: [220, 38, 38],
           });
+        if (this.kind === "radar")
+          Object.assign(defaults, {
+            max_distance: 600,
+            show_sweep: true,
+            on_color: [22, 163, 74],
+            moving_color: [220, 38, 38],
+            still_color: [37, 99, 235],
+            detection_color: [245, 158, 11],
+          });
         const data = Object.assign(defaults, this._cfg);
         if (ALIAS[data.style]) data.style = ALIAS[data.style];
         sp.lists.forEach((k) => {
@@ -2800,6 +3064,7 @@ ha-icon{display:flex;--mdc-icon-size:22px}
     customElements.define("rak-energy-card", EIEnergyCard);
     customElements.define("rak-power-card", RAKPowerCard);
     customElements.define("rak-lights-card", RAKLightsCard);
+    customElements.define("rak-radar-card", RAKRadarCard);
     customElements.define("rak-energy-card-editor", EICardsEditor);
 
     window.customCards = window.customCards || [];
@@ -2819,6 +3084,12 @@ ha-icon{display:flex;--mdc-icon-size:22px}
       type: "rak-lights-card",
       name: "RAK Lights Card",
       description: "Lights and switches grid with editable title, per-light brightness, CCT and RGB controls.",
+      preview: true,
+    });
+    window.customCards.push({
+      type: "rak-radar-card",
+      name: "RAK Radar Card",
+      description: "LD2410-style mmWave presence: occupancy, moving/still target distance and energy on a radar view.",
       preview: true,
     });
 
